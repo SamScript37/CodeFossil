@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from codefossil.ai.service import SUPPORTED_PROVIDERS, provider_requires_api_key
 from codefossil.core.pipeline import analyze_project, analyze_project_advanced
 from codefossil.output.formatter import to_json, to_markdown
 from codefossil.scanner.npm import PackageJsonError
@@ -44,7 +45,8 @@ def scan_command(
     min_risk: Annotated[
         int,
         typer.Option(
-            "--min-risk", help="Only show dependencies at or above this risk score."
+            "--min-risk",
+            help="Only show dependencies at or above this risk/priority score.",
         ),
     ] = 0,
     include_dev: Annotated[
@@ -55,15 +57,32 @@ def scan_command(
     ] = False,
     ai_provider: Annotated[
         str | None,
-        typer.Option("--ai-provider", help="AI provider: openai, anthropic, or groq."),
+        typer.Option(
+            "--ai-provider",
+            help=f"AI provider: {', '.join(SUPPORTED_PROVIDERS)}.",
+        ),
     ] = None,
     api_key: Annotated[
         str | None,
-        typer.Option("--api-key", help="API key for the selected AI provider."),
+        typer.Option(
+            "--api-key",
+            help="API key for the selected AI provider (not required for ollama).",
+        ),
+    ] = None,
+    ai_model: Annotated[
+        str | None,
+        typer.Option("--ai-model", help="Optional model override for the AI provider."),
+    ] = None,
+    ai_base_url: Annotated[
+        str | None,
+        typer.Option(
+            "--ai-base-url",
+            help="Optional base URL (e.g. http://localhost:11434 for Ollama).",
+        ),
     ] = None,
     ai_top: Annotated[
         int,
-        typer.Option("--ai-top", help="Top N high-risk dependencies for AI advice."),
+        typer.Option("--ai-top", help="Top N prioritized dependencies for AI advice."),
     ] = 3,
     incremental: Annotated[
         bool,
@@ -72,8 +91,8 @@ def scan_command(
         ),
     ] = False,
 ) -> None:
-    """Scan a project for stale npm dependencies and display a risk report."""
-    if ai_provider and not api_key:
+    """Scan a project for stale, vulnerable, or unmaintained npm dependencies."""
+    if ai_provider and provider_requires_api_key(ai_provider) and not api_key:
         typer.echo(
             "Warning: --ai-provider was set but --api-key is missing. Skipping AI advice.",
             err=True,
@@ -94,6 +113,8 @@ def scan_command(
                 ai_provider_name=ai_provider,
                 api_key=api_key,
                 ai_top=ai_top,
+                ai_model=ai_model,
+                ai_base_url=ai_base_url,
             )
         else:
             results = analyze_project(project_path, include_dev=include_dev)
@@ -104,7 +125,11 @@ def scan_command(
         console.print(f"[red]Unexpected error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    filtered = [item for item in results if int(item["risk_score"]) >= min_risk]
+    filtered = [
+        item
+        for item in results
+        if int(item.get("priority_score", item["risk_score"])) >= min_risk
+    ]
 
     format_key = output_format.lower().strip()
     if format_key not in {"table", "json", "markdown"}:
@@ -142,24 +167,52 @@ def scan_command(
 
 
 def render_table(results: list[dict[str, Any]]) -> Table:
-    """Render scan output in a rich table sorted by risk descending."""
-    table = Table(title="CodeFossil Dependency Risk Report")
+    """Render scan output in a rich table sorted by unified priority descending."""
+    table = Table(title="CodeFossil Unified Dependency Priority Report")
+    table.add_column("#", justify="right", style="dim")
     table.add_column("Package", style="cyan", no_wrap=True)
     table.add_column("Version", style="magenta")
-    table.add_column("Years since update", justify="right")
-    table.add_column("Risk score", justify="right", style="bold")
-    table.add_column("Status", justify="center")
+    table.add_column("Vulns", justify="right")
+    table.add_column("Maintenance", justify="center")
+    table.add_column("Effort", justify="center")
+    table.add_column("Priority", justify="right", style="bold")
+    table.add_column("Level", justify="center")
 
-    for item in sorted(results, key=lambda row: int(row["risk_score"]), reverse=True):
-        score = int(item["risk_score"])
-        years = f"{float(item['last_update_years']):.2f}"
-        risk_style = "red" if score >= 70 else "yellow" if score >= 40 else "green"
+    ordered = sorted(
+        results,
+        key=lambda row: int(row.get("priority_score", row["risk_score"])),
+        reverse=True,
+    )
+    for idx, item in enumerate(ordered, start=1):
+        score = int(item.get("priority_score", item["risk_score"]))
+        level = str(item.get("priority_level", item.get("risk_label", "")))
+        vuln_count = int(item.get("vulnerability_count", 0))
+        cov = str(item.get("vulnerability_coverage", "unknown"))
+        vuln_text = (
+            f"[red]{vuln_count}[/red]"
+            if vuln_count > 0
+            else (
+                "[dim]?[/dim]"
+                if cov != "verified_lockfile" and cov != "verified_manifest"
+                else "0"
+            )
+        )
+        maint = str(item.get("maintenance_status", "UNKNOWN"))
+        effort = str(item.get("migration_effort_label", "UNKNOWN"))
+        risk_style = (
+            "bold red"
+            if score >= 85
+            else "red" if score >= 65 else "yellow" if score >= 35 else "green"
+        )
         table.add_row(
+            str(item.get("priority_rank", idx)),
             str(item["name"]),
             str(item["version"]),
-            years,
+            vuln_text,
+            maint,
+            effort,
             f"[{risk_style}]{score}[/{risk_style}]",
-            f"[{risk_style}]{item.get('risk_label', '')}[/{risk_style}]",
+            f"[{risk_style}]{level}[/{risk_style}]",
         )
 
     return table
