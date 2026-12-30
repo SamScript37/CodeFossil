@@ -1,7 +1,6 @@
 # CodeFossil
 
-[[![PyPI version](https://badge.fury.io/py/codefossil.svg?icon=si%3Apython&icon_color=%2343d7f4)](https://badge.fury.io/py/codefossil)
-]
+[![PyPI version](https://badge.fury.io/py/codefossil.svg?icon=si%3Apython&icon_color=%2353d5fd)](https://badge.fury.io/py/codefossil)
 
 CodeFossil is a Python CLI (and macOS desktop companion) that scans JavaScript projects for stale, abandoned, incompatible, and vulnerable npm dependencies, unifies them into an actionable priority score, and optionally generates AI migration guidance.
 
